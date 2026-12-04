@@ -270,24 +270,59 @@ $("eDelete").onclick = () => {
   $("edit").close();
 };
 
-/* ---------- export ---------- */
+/* ---------- underlag timbank/komptid (PDF) ---------- */
+// Read-only: builds the printable form from the days already loaded. Nothing is saved.
+let underlagUrl = null;
+const monthKey = d => d.getFullYear() + "-" + pad(d.getMonth() + 1);
 $("export").onclick = () => {
-  const end = viewPeriod, start = periodStart(end);
-  const keys = Object.keys(days).filter(k => k >= start && k <= end).sort();
-  const num = n => n.toFixed(2).replace(".", ",");
-  const lines = ["Datum;In;Ut;Frukost (min);Lunch (min);Timmar;Över/under"];
-  let sumH = 0, sumD = 0;
-  keys.forEach(k => {
-    const d = days[k], h = dayHours(d);
-    if (h !== null) { sumH += h; sumD += h - settings.target; }
-    lines.push([k, d.clockIn || "", d.clockOut || "", d.breakfast || 0, d.lunch || 0, h === null ? "" : num(h), h === null ? "" : num(h - settings.target)].join(";"));
-  });
-  lines.push(["Summa", "", "", "", "", num(sumH), num(sumD)].join(";"));
-  const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "tidkort-" + start + "-till-" + end + ".csv";
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const now = new Date();
+  // Early in a month you are usually handing in the previous one.
+  const def = now.getDate() <= 10 ? new Date(now.getFullYear(), now.getMonth() - 1, 1) : now;
+  $("uMonth").value = monthKey(def);
+  resetUnderlag();
+  $("underlagDlg").showModal();
+};
+function resetUnderlag() {
+  $("uActions").hidden = false; $("uReady").hidden = true; $("uMake").disabled = false; $("uInfo").textContent = "";
+  if (underlagUrl) { URL.revokeObjectURL(underlagUrl); underlagUrl = null; }
+}
+$("uMonth").onchange = resetUnderlag;
+$("uCancel").onclick = $("uClose").onclick = () => $("underlagDlg").close();
+$("underlagDlg").addEventListener("close", resetUnderlag);
+$("uMake").onclick = async () => {
+  const ym = $("uMonth").value;
+  if (!/^\d{4}-\d{2}$/.test(ym)) { $("uInfo").textContent = "Välj en månad."; return; }
+  // Minutes over (+) or under (-) the normal day, per day of the month. Unfinished days are left out.
+  const values = {};
+  let count = 0;
+  for (let day = 1; day <= 31; day++) {
+    const d = days[ym + "-" + pad(day)], h = dayHours(d);
+    if (h === null) continue;
+    values[day] = Math.round(h * 60) - Math.round(settings.target * 60);
+    count++;
+  }
+  $("uMake").disabled = true; $("uInfo").textContent = "Skapar PDF…";
+  try {
+    const [{ fillUnderlag }, template] = await Promise.all([
+      import("./underlag.js"),
+      fetch("underlag.pdf").then(r => { if (!r.ok) throw new Error("underlag.pdf saknas"); return r.arrayBuffer(); })
+    ]);
+    const bytes = await fillUnderlag(template, values);
+    const name = "Underlag-komptid-" + ym + ".pdf";
+    const file = new File([bytes], name, { type: "application/pdf" });
+    underlagUrl = URL.createObjectURL(file);
+    $("uDownload").href = underlagUrl; $("uDownload").download = name;
+    const canShare = navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia("(pointer: coarse)").matches;
+    $("uShare").hidden = !canShare;
+    $("uShare").onclick = () => navigator.share({ files: [file], title: name }).catch(() => {});
+    const monthName = new Date(ym + "-15T12:00").toLocaleDateString("sv-SE", { month: "long", year: "numeric" });
+    $("uInfo").textContent = count ? "Klar: " + count + " dagar i " + monthName + "." : "Inga avslutade dagar i " + monthName + ". Bladet blir tomt.";
+    $("uActions").hidden = true; $("uReady").hidden = false;
+  } catch (err) {
+    console.error(err);
+    $("uMake").disabled = false;
+    $("uInfo").textContent = "Kunde inte skapa PDF: " + (err.message || err);
+  }
 };
 
 /* ---------- visning ---------- */

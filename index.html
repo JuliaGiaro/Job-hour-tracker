@@ -176,7 +176,7 @@ dialog .actions button{flex:1;padding:.8rem;border-radius:10px;font-weight:700}
       <div id="rowsWrap"></div>
       <div class="card-foot">
         <button class="link" id="addDay">Lägg till dag manuellt</button>
-        <button class="link" id="export">Exportera perioden som CSV</button>
+        <button class="link" id="export">Skriv ut underlag (PDF)</button>
       </div>
     </section>
 
@@ -191,6 +191,22 @@ dialog .actions button{flex:1;padding:.8rem;border-radius:10px;font-weight:700}
     </details>
   </div>
 </main>
+
+<dialog id="underlagDlg">
+  <h3>Underlag timbank/komptid</h3>
+  <p class="note">Fyller i Komptimme och Kompmin för en kalendermånad. Namn, månad och signaturer skriver ni för hand.</p>
+  <div class="field"><label for="uMonth">Månad</label><input id="uMonth" type="month" style="width:10rem"></div>
+  <p class="note" id="uInfo" aria-live="polite"></p>
+  <div class="actions" id="uActions">
+    <button class="cancel" id="uCancel">Stäng</button>
+    <button class="save" id="uMake">Skapa PDF</button>
+  </div>
+  <div class="actions" id="uReady" hidden>
+    <button class="cancel" id="uClose">Stäng</button>
+    <a class="save" id="uDownload" download style="flex:1;text-align:center;text-decoration:none;padding:.8rem;border-radius:10px;font-weight:700">Ladda ner</a>
+    <button class="save" id="uShare" hidden>Dela / skriv ut</button>
+  </div>
+</dialog>
 
 <dialog id="edit">
   <h3 id="editTitle">Rätta dag</h3>
@@ -208,6 +224,6 @@ dialog .actions button{flex:1;padding:.8rem;border-radius:10px;font-weight:700}
 
 <div class="toast" id="toast" role="status"></div>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>
