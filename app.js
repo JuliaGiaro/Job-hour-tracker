@@ -87,6 +87,53 @@ function openShift() {
   return list.length ? list[list.length - 1] : null;
 }
 
+/* ---------- rasttimer ---------- */
+// While a break runs, the planned length (e.g. 30 min) is taken off the day. When the break is
+// ended ("Tillbaka från …", starting the other break, or clocking out) the real length replaces it.
+// A break nobody ends keeps the planned length.
+const BREAKS = [
+  { f: "breakfast", the: "Frukosten", back: "Tillbaka från frukost" },
+  { f: "lunch", the: "Lunchen", back: "Tillbaka från lunch" }
+];
+const BREAK_TIME_FIELDS = ["breakfastStart", "breakfastEnd", "lunchStart", "lunchEnd"];
+const hms = d => hm(d) + ":" + pad(d.getSeconds());
+const OVERRUN_SHOWN_MIN = 60;   // forgot to press "Tillbaka"? the timer disappears an hour after the break ended
+function clockAt(k, clockIn, t) {
+  // a time on the shift's day; after midnight if it is earlier than the clock-in
+  const d = new Date(k + "T" + (t.length === 5 ? t + ":00" : t));
+  return t.slice(0, 5) < clockIn ? new Date(d.getTime() + 86400000) : d;
+}
+function activeBreak(k, d, now = new Date()) {
+  for (const b of BREAKS) {
+    const start = d[b.f + "Start"], mins = Number(d[b.f]) || 0;
+    if (!start || d[b.f + "End"] || mins <= 0) continue;
+    const startAt = clockAt(k, d.clockIn, start), endsAt = new Date(startAt.getTime() + mins * 60000);
+    if (now - endsAt < OVERRUN_SHOWN_MIN * 60000) return { ...b, startAt, endsAt };
+  }
+  return null;
+}
+// Ends a break: saves the return time and replaces the planned minutes with the real ones.
+function finishBreak(d, ab, now) {
+  const real = Math.min(180, Math.max(0, Math.round((now - ab.startAt) / 60000)));
+  return { ...d, [ab.f + "End"]: hms(now), [ab.f]: real };
+}
+// ends whatever break is running (when another break starts, or at clock-out)
+function endBreaks(k, d, now) {
+  const ab = activeBreak(k, d, now);
+  return ab ? finishBreak(d, ab, now) : { ...d };
+}
+const mmss = ms => { const s = Math.floor(Math.abs(ms) / 1000); return Math.floor(s / 60) + ":" + pad(s % 60); };
+function showBreak(ab, now) {
+  const left = ab.endsAt - now, big = $("big");
+  if (left > 0) {
+    $("status").textContent = ab.the + " började " + hm(ab.startAt) + ", slut " + hm(ab.endsAt);
+    big.textContent = mmss(left); big.className = "big onbreak";
+  } else {
+    $("status").textContent = ab.the + " slutade " + hm(ab.endsAt) + ". Du är över med";
+    big.textContent = "+" + mmss(left); big.className = "big over";
+  }
+}
+
 /* ---------- Firestore ---------- */
 const dayRef = key => doc(db, "users", uid, "days", key);
 
@@ -95,6 +142,8 @@ function saveDay(key, day) {
   if (day) {
     const data = { date: key, clockIn: day.clockIn, clockOut: day.clockOut || null, lunch: Number(day.lunch) || 0 };
     if (Number(day.breakfast) > 0) data.breakfast = Math.round(Number(day.breakfast));
+    // Valfria rasttider (bara för timern, påverkar inte uträkningen): sparas bara om de finns
+    for (const f of BREAK_TIME_FIELDS) if (typeof day[f] === "string" && day[f]) data[f] = day[f];
     days[key] = data;
     setDoc(dayRef(key), { ...data, updatedAt: serverTimestamp() }).catch(fail);
   } else {
@@ -132,6 +181,7 @@ function listen() {
     snap.forEach(d => {
       const v = d.data();
       fresh[d.id] = { date: d.id, clockIn: v.clockIn, clockOut: v.clockOut || null, lunch: v.lunch || 0, breakfast: v.breakfast || 0 };
+      for (const f of BREAK_TIME_FIELDS) if (v[f]) fresh[d.id][f] = v[f];
     });
     days = fresh; loaded = true;
     $("sync").textContent = snap.metadata.hasPendingWrites
@@ -207,7 +257,7 @@ $("primary").onclick = () => {
   const now = new Date(), open = openShift();
   if (open) {
     lastStamp = open[0] + ":out";
-    saveDay(open[0], { ...open[1], clockOut: hm(now) });
+    saveDay(open[0], { ...endBreaks(open[0], open[1], now), clockOut: hm(now) });
   } else {
     const k = keyOf(now);
     if (days[k] && days[k].clockOut) return;
@@ -215,16 +265,24 @@ $("primary").onclick = () => {
     saveDay(k, { clockIn: hm(now), clockOut: null, lunch: 0 });
   }
 };
-$("breakfast").onclick = () => {
-  const open = openShift(); if (!open || open[1].breakfast) return;
-  lastStamp = open[0] + ":break";
-  saveDay(open[0], { ...open[1], breakfast: Number(settings.breakfast) || 30 });
-};
-$("lunch").onclick = () => {
-  const open = openShift(); if (!open || open[1].lunch) return;
-  lastStamp = open[0] + ":lunch";
-  saveDay(open[0], { ...open[1], lunch: Number(settings.lunch) || 30 });
-};
+function breakButton(f, stampId, defaultMins) {
+  const open = openShift(); if (!open) return;
+  const [k, d] = open, now = new Date(), ab = activeBreak(k, d, now);
+  if (ab && ab.f === f) {                       // "Tillbaka från …": stop the timer, count the real minutes
+    lastStamp = stampId;
+    const done = finishBreak(d, ab, now);
+    saveDay(k, done);
+    toast((f === "lunch" ? "Lunch: " : "Frukost: ") + done[f] + " min");
+    return;
+  }
+  if (d[f]) return;                             // already taken today
+  lastStamp = stampId;
+  const next = { ...endBreaks(k, d, now), [f]: defaultMins, [f + "Start"]: hms(now) };
+  delete next[f + "End"];                       // a new start replaces an earlier, cancelled one
+  saveDay(k, next);
+}
+$("breakfast").onclick = () => breakButton("breakfast", openShift() && openShift()[0] + ":break", Number(settings.breakfast) || 30);
+$("lunch").onclick = () => breakButton("lunch", openShift() && openShift()[0] + ":lunch", Number(settings.lunch) || 30);
 $("undo").onclick = () => {
   const k = keyOf(new Date()); if (!days[k]) return;
   lastStamp = null; saveDay(k, { ...days[k], clockOut: null });
@@ -262,7 +320,7 @@ $("eSave").onclick = () => {
   if (breakfast < 0 || breakfast > 180) { toast("Frukost kan vara 0 till 180 minuter."); return; }
   if (!editingKey && days[key]) { toast("Den dagen finns redan. Tryck på raden för att rätta den."); return; }
   lastStamp = null;
-  saveDay(key, { clockIn: $("eIn").value, clockOut: $("eOut").value || null, lunch, breakfast });
+  saveDay(key, { ...(editingKey ? days[key] : {}), clockIn: $("eIn").value, clockOut: $("eOut").value || null, lunch, breakfast });
   $("edit").close();
 };
 $("eDelete").onclick = () => {
@@ -348,7 +406,7 @@ function render() {
   $("sBreakfastRow").hidden = !settings.breakfastOn;
 
   const P = $("primary"), L = $("lunch"), B = $("breakfast");
-  P.classList.remove("out"); $("undo").hidden = true;
+  P.classList.remove("out"); $("undo").hidden = true; $("big").className = "big";
   if (!loaded) {
     $("status").textContent = "Hämtar dina tider…"; $("big").innerHTML = "&nbsp;";
     P.disabled = true; L.hidden = true; B.hidden = true;
@@ -367,6 +425,12 @@ function render() {
       // Frukost visas när den är påslagen, eller om dagen redan har frukost loggad
       B.hidden = !(settings.breakfastOn || d.breakfast); B.disabled = !!d.breakfast;
       B.textContent = d.breakfast ? "Frukost loggad (" + d.breakfast + " min)" : "Frukostdags";
+      const ab = activeBreak(k, d, now);
+      if (ab) {
+        showBreak(ab, now);
+        const btn = ab.f === "lunch" ? L : B;
+        btn.disabled = false; btn.hidden = false; btn.textContent = ab.back;
+      }
     } else if (today && today.clockOut) {
       const h = dayHours(today), diff = h - settings.target;
       $("status").textContent = "Klar för idag, " + today.clockIn + " till " + today.clockOut;
@@ -418,6 +482,13 @@ function toast(msg) {
 }
 
 setInterval(render, 20000);
+setInterval(() => {
+  if (!uid || !loaded || document.hidden) return;
+  const open = openShift(); if (!open) return;
+  const now = new Date(), ab = activeBreak(open[0], open[1], now);
+  if (ab) showBreak(ab, now);
+  else if ($("big").classList.contains("onbreak") || $("big").classList.contains("over")) render();
+}, 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
 render();
 
